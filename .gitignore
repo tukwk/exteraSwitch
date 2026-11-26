@@ -44,3 +44,15 @@ API_KEYS*
 **.project
 **/.settings
 **.classpath
+
+# exteraSwitch build artifacts & local user files
+exteraSwitch/build/
+exteraSwitch/*.nro
+exteraSwitch/*.elf
+exteraSwitch/*.nacp
+exteraSwitch/*.map
+exteraSwitch/*.lst
+*.log
+session.dat
+config.ini
+exteraSwitch/cache/
