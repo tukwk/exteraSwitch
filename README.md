@@ -74,7 +74,6 @@ Because this is a **Pre-Pre-Alpha** build, many core Telegram / exteraGram featu
 
 - **Search:** Global search and in-chat message search.
 - **Channel Subscriptions / Joining:** Subscribing to channels, joining groups via `@username` or invite links (`t.me/+...`), leaving/muting chats.
-- **Message Replies (sending):** Quoted reply headers are displayed, but actually sending a reply to a specific message does **not** work yet.
 - **Channel Comments / Discussions:** Opening discussion threads / comment sections under channel posts.
 - **Custom emoji reactions:** Only standard emoji reactions are supported; paid/custom emoji reactions are not.
 - **Real-time Push Updates:** Automatic background message delivery without pressing `[R] Sync`.
