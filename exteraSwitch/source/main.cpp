@@ -34,7 +34,8 @@ enum class OverlayMode {
     PhoneLogin = 2,
     Logs = 3,
     Profile = 4,
-    PhotoViewer = 5
+    PhotoViewer = 5,
+    MessageActions = 6
 };
 
 enum class ChatFilter {
@@ -247,6 +248,10 @@ int main(int argc, char* argv[]) {
     int logScroll = 0;
 
     TgMessage photoViewerMsg;
+    size_t actionMsgIdx = 0;
+    int selectedMsgAction = 0;
+    int32_t replyToMsgId = 0;
+    std::string replyToLabel;
     std::string smsCodeInput;
     std::string password2faInput;
     OverlayMode overlay = OverlayMode::None;
@@ -520,6 +525,58 @@ int main(int argc, char* argv[]) {
         if (kDown & HidNpadButton_Plus) running = false;
         if (overlay == OverlayMode::PhotoViewer) {
             if (kDown & (HidNpadButton_B | HidNpadButton_A | HidNpadButton_Minus)) overlay = OverlayMode::None;
+        } else if (overlay == OverlayMode::MessageActions) {
+            if (kDown & HidNpadButton_Up) selectedMsgAction = (selectedMsgAction + 3) % 4;
+            if (kDown & HidNpadButton_Down) selectedMsgAction = (selectedMsgAction + 1) % 4;
+            if (kDown & HidNpadButton_B) overlay = OverlayMode::None;
+            if (kDown & HidNpadButton_A) {
+                auto filtered = buildFilteredIndices();
+                if (filtered.empty() || selectedFilteredIdx >= filtered.size() ||
+                    actionMsgIdx >= tgDialogs[filtered[selectedFilteredIdx]].messages.size()) {
+                    overlay = OverlayMode::None;
+                } else {
+                    TgDialog& dlg = tgDialogs[filtered[selectedFilteredIdx]];
+                    TgMessage& message = dlg.messages[actionMsgIdx];
+                    std::string text, err;
+                    if (selectedMsgAction == 0) {
+                        replyToMsgId = message.id;
+                        replyToLabel = message.sender + ": " + truncateUtf8(message.text, 36);
+                        statusMsg = "Reply selected; send a message to reply";
+                        overlay = OverlayMode::None;
+                    } else if (selectedMsgAction == 1) {
+                        if (!message.outgoing) statusMsg = "Can only edit your own messages";
+                        else if (promptInput("Edit message", message.text, text, true) && !text.empty()) {
+                            drawStatusBanner("Editing...");
+                            statusMsg = mtproto.editPeerMessage(dlg, message, text, err) ? "Edited!" : err;
+                        }
+                        overlay = OverlayMode::None;
+                    } else if (selectedMsgAction == 2) {
+                        auto& emojis = dlg.availableReactions;
+                        if (emojis.empty()) {
+                            statusMsg = "Reactions are disabled in this chat";
+                        } else {
+                            int choice = 0;
+                            for (size_t i = 0; i < emojis.size(); ++i) {
+                                if (std::any_of(message.reactions.begin(), message.reactions.end(), [&](const TgReaction& r) {
+                                    return r.emoji == emojis[i] && r.chosen;
+                                })) { choice = static_cast<int>(i); break; }
+                            }
+                            bool chosen = std::any_of(message.reactions.begin(), message.reactions.end(), [&](const TgReaction& r) { return r.emoji == emojis[choice] && r.chosen; });
+                            if (showReactionPicker(renderer, fontTitle, fontRegular, fontSmall, getThemePalette(config.theme), &pad, emojis, choice, chosen)) {
+                                std::string picked = emojis[choice];
+                                bool alreadyChosen = std::any_of(message.reactions.begin(), message.reactions.end(), [&](const TgReaction& r) { return r.emoji == picked && r.chosen; });
+                                drawStatusBanner("Updating reaction...");
+                                statusMsg = mtproto.sendPeerReaction(dlg, message, alreadyChosen ? "" : picked, err) ? "Reaction updated" : err;
+                            }
+                        }
+                        overlay = OverlayMode::None;
+                    } else {
+                        drawStatusBanner("Deleting...");
+                        statusMsg = mtproto.deletePeerMessage(dlg, message, err) ? "Deleted!" : err;
+                        overlay = OverlayMode::None;
+                    }
+                }
+            }
         } else {
             if (kDown & HidNpadButton_Y) overlay = (overlay == OverlayMode::Settings) ? OverlayMode::None : OverlayMode::Settings;
             if (kDown & HidNpadButton_L) overlay = (overlay == OverlayMode::Logs) ? OverlayMode::None : OverlayMode::Logs;
@@ -561,12 +618,12 @@ int main(int argc, char* argv[]) {
                 if (kDown & HidNpadButton_Down) selectedLoginRow = (selectedLoginRow + 1) % kLoginRows;
                 if (kDown & HidNpadButton_B) overlay = OverlayMode::None;
                 if (kDown & HidNpadButton_A) handleLoginActivate(selectedLoginRow);
-            } else if (overlay == OverlayMode::Logs) {
-                if (kDown & HidNpadButton_Up) logScroll = std::max(0, logScroll - 3);
-                if (kDown & HidNpadButton_Down) logScroll += 3;
-                if (kDown & HidNpadButton_X) Logger::instance().clear();
-                if (kDown & HidNpadButton_B) overlay = OverlayMode::None;
             } else if (mtproto.isAuthorized()) {
+                if ((kDown & HidNpadButton_B) && replyToMsgId > 0) {
+                    replyToMsgId = 0;
+                    replyToLabel.clear();
+                    statusMsg = "Reply cancelled";
+                }
                 if (kDown & HidNpadButton_Minus) {
                     msgFocusMode = !msgFocusMode;
                     selectedMsgRel = 0;
@@ -596,7 +653,11 @@ int main(int argc, char* argv[]) {
                         }
                         if ((kDown & HidNpadButton_A) && selectedMsgRel < static_cast<int>(drawnBubbles.size())) {
                             size_t mi = drawnBubbles[selectedMsgRel].msgIdx;
-                            if (mi < activeDlg.messages.size()) openMessageMedia(activeDlg.messages[mi]);
+                            if (mi < activeDlg.messages.size()) {
+                                TgMessage& message = activeDlg.messages[mi];
+                                if (message.hasVideo || message.mediaKind == TgMediaKind::Photo) openMessageMedia(message);
+                                else { actionMsgIdx = mi; selectedMsgAction = 0; overlay = OverlayMode::MessageActions; }
+                            }
                         }
                     } else {
                         if (kDown & HidNpadButton_Up) {
@@ -617,13 +678,22 @@ int main(int argc, char* argv[]) {
                         }
                     }
                     if (kDown & HidNpadButton_X) {
-                        std::string msgText, err;
-                        if (promptInput("Send message", "", msgText, true) && !msgText.empty()) {
-                            drawStatusBanner("Sending...");
-                            if (mtproto.sendPeerMessage(tgDialogs[filtered[selectedFilteredIdx]], msgText, err)) {
-                                chatScrollOffset = 0;
-                                statusMsg = "Sent!";
-                            } else statusMsg = err;
+                        if (msgFocusMode && selectedMsgRel < static_cast<int>(drawnBubbles.size())) {
+                            actionMsgIdx = drawnBubbles[selectedMsgRel].msgIdx;
+                            selectedMsgAction = 0;
+                            overlay = OverlayMode::MessageActions;
+                        } else {
+                            std::string msgText, err;
+                            std::string prompt = replyToMsgId > 0 ? "Reply: " + replyToLabel : "Send message";
+                            if (promptInput(prompt.c_str(), "", msgText, true) && !msgText.empty()) {
+                                drawStatusBanner("Sending...");
+                                if (mtproto.sendPeerMessage(tgDialogs[filtered[selectedFilteredIdx]], msgText, err, replyToMsgId)) {
+                                    chatScrollOffset = 0;
+                                    replyToMsgId = 0;
+                                    replyToLabel.clear();
+                                    statusMsg = "Sent!";
+                                } else statusMsg = err;
+                            }
                         }
                     }
                 }
@@ -786,10 +856,13 @@ int main(int argc, char* argv[]) {
                             auto filtered = buildFilteredIndices();
                             if (!filtered.empty()) {
                                 std::string msgText, err;
-                                if (promptInput("Send message", "", msgText, true) && !msgText.empty()) {
+                                std::string prompt = replyToMsgId > 0 ? "Reply: " + replyToLabel : "Send message";
+                                if (promptInput(prompt.c_str(), "", msgText, true) && !msgText.empty()) {
                                     drawStatusBanner("Sending...");
-                                    if (mtproto.sendPeerMessage(tgDialogs[filtered[selectedFilteredIdx]], msgText, err)) {
+                                    if (mtproto.sendPeerMessage(tgDialogs[filtered[selectedFilteredIdx]], msgText, err, replyToMsgId)) {
                                         chatScrollOffset = 0;
+                                        replyToMsgId = 0;
+                                        replyToLabel.clear();
                                         statusMsg = "Sent!";
                                     } else statusMsg = err;
                                 }
@@ -800,7 +873,9 @@ int main(int argc, char* argv[]) {
                                 TgDialog& activeDlg = tgDialogs[filtered[selectedFilteredIdx]];
                                 for (const auto& db : drawnBubbles) {
                                     if (pointInRect(tx, ty, db.bubbleRect) && db.msgIdx < activeDlg.messages.size()) {
-                                        openMessageMedia(activeDlg.messages[db.msgIdx]);
+                                        TgMessage& message = activeDlg.messages[db.msgIdx];
+                                        if (message.hasVideo || message.mediaKind == TgMediaKind::Photo) openMessageMedia(message);
+                                        else { actionMsgIdx = db.msgIdx; selectedMsgAction = 0; overlay = OverlayMode::MessageActions; }
                                         break;
                                     }
                                 }
@@ -976,12 +1051,28 @@ int main(int argc, char* argv[]) {
                         measureRichText(renderer, fontRegular, dispText, pal.textPrimary, kMaxTextW, textW, textH);
                     }
 
-                    int contentW = std::max({senderW, drawW, msg.hasVideo ? 216 : 0, textW});
+                    int replyW = 0;
+                    if (msg.replyToMsgId > 0) {
+                        int hw = 0, hh = 0, rw = 0, rh = 0;
+                        measureRichText(renderer, fontSmall, msg.replyToSender, pal.accent, 520, hw, hh);
+                        measureRichText(renderer, fontSmall, msg.replyToText, pal.textSecondary, 520, rw, rh);
+                        replyW = std::max(hw, rw) + 12;
+                    }
+                    std::string reactionLine;
+                    for (const auto& reaction : msg.reactions) {
+                        if (!reactionLine.empty()) reactionLine += "  ";
+                        reactionLine += reaction.emoji + " " + std::to_string(reaction.count);
+                    }
+                    int reactionW = 0, reactionH = 0;
+                    if (!reactionLine.empty()) measureRichText(renderer, fontSmall, reactionLine, pal.textPrimary, 520, reactionW, reactionH);
+                    int contentW = std::max({senderW, replyW, drawW, msg.hasVideo ? 216 : 0, textW, reactionW});
                     int bubbleW = std::clamp(contentW + 28, 220, kMaxTextW + 28);
                     int bubbleH = 8 + senderH + 6 +
+                                  (msg.replyToMsgId > 0 ? 34 : 0) +
                                   (drawH > 0 ? drawH + 8 : 0) +
                                   (msg.hasVideo ? 30 : 0) +
-                                  ((!hideText && textH > 0) ? textH + 8 : 4);
+                                  ((!hideText && textH > 0) ? textH + 8 : 4) +
+                                  (!reactionLine.empty() ? reactionH + 8 : 0);
                     int bubbleY = curBottomY - bubbleH;
 
                     int bubbleX = msg.outgoing ? (kScreenW - bubbleW - 22) : (kSidebarW + 22);
@@ -1000,6 +1091,12 @@ int main(int argc, char* argv[]) {
                         drawRoundedBox(renderer, bubbleX, bubbleY, bubbleW, bubbleH, 14, bg);
                         drawText(renderer, fontSmall, senderLine, bubbleX + 14, bubbleY + 7, pal.accentAlt, bubbleW - 28);
                         int cy = bubbleY + 8 + senderH + 5;
+                        if (msg.replyToMsgId > 0) {
+                            fillRect(renderer, bubbleX + 14, cy, 3, 28, pal.accent);
+                            drawText(renderer, fontSmall, truncateUtf8(msg.replyToSender, 26), bubbleX + 22, cy - 1, pal.accent, bubbleW - 36);
+                            drawText(renderer, fontSmall, truncateUtf8(msg.replyToText, 44), bubbleX + 22, cy + 14, pal.textSecondary, bubbleW - 36);
+                            cy += 34;
+                        }
                         if (mtex.tex && drawW > 0) {
                             SDL_Rect dst{bubbleX + 14, cy, drawW, drawH};
                             SDL_RenderCopy(renderer, mtex.tex, nullptr, &dst);
@@ -1013,6 +1110,10 @@ int main(int argc, char* argv[]) {
                         }
                         if (!hideText && !dispText.empty()) {
                             drawText(renderer, fontRegular, dispText, bubbleX + 14, cy, pal.textPrimary, kMaxTextW);
+                            cy += textH + 8;
+                        }
+                        if (!reactionLine.empty()) {
+                            drawText(renderer, fontSmall, reactionLine, bubbleX + 14, cy, pal.accentAlt, bubbleW - 28);
                         }
                     }
 
@@ -1193,6 +1294,23 @@ int main(int argc, char* argv[]) {
                 drawText(renderer, fontRegular, labels[i], 240, sy + 15, pal.textPrimary);
                 drawText(renderer, fontRegular, vals[i], 680, sy + 15, pal.accentAlt);
             }
+        } else if (overlay == OverlayMode::MessageActions) {
+            drawStyledBox(renderer, 320, 180, 640, 360, 1, pal.bgSidebar);
+            fillRect(renderer, 320, 180, 640, 52, pal.bgHeader);
+            drawText(renderer, fontTitle, "Message Actions", 342, 192, pal.accent);
+            auto filtered = buildFilteredIndices();
+            if (!filtered.empty() && selectedFilteredIdx < filtered.size() &&
+                actionMsgIdx < tgDialogs[filtered[selectedFilteredIdx]].messages.size()) {
+                const TgMessage& message = tgDialogs[filtered[selectedFilteredIdx]].messages[actionMsgIdx];
+                drawText(renderer, fontSmall, truncateUtf8(message.sender + ": " + message.text, 64), 342, 246, pal.textSecondary);
+                const char* labels[4] = {"Reply to message", "Edit own message", "React / remove", "Delete message"};
+                for (int i = 0; i < 4; ++i) {
+                    int y = 286 + i * 64;
+                    if (i == selectedMsgAction) drawStyledBox(renderer, 342, y, 596, 52, 1, pal.bgItemSelected);
+                    drawText(renderer, fontRegular, labels[i], 362, y + 14, pal.textPrimary);
+                }
+            }
+            drawText(renderer, fontSmall, "[Up/Down] Select  [A] Confirm  [B] Close", 342, 500, pal.textSecondary);
         } else if (overlay == OverlayMode::Logs) {
             drawStyledBox(renderer, 60, 50, 1160, 620, 1, pal.bgSidebar);
             fillRect(renderer, 60, 50, 1160, 52, pal.bgHeader);

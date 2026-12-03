@@ -18462,6 +18462,63 @@ public:
     }
 
     bool decodeByCtor(uint32_t ctor, TlVal& out, int depth = 0) {
+        if (ctor == 0x52928bcau) {
+            out.kind = TlVal::K_OBJ; out.ctor = ctor;
+            uint32_t flags = 0;
+            if (!readU32(flags)) return false;
+            TlVal value; value.kind = TlVal::K_I32; value.i64 = static_cast<int32_t>(flags);
+            out.fields.emplace_back(1, std::move(value));
+            return true;
+        }
+        if (ctor == 0x661d4037u) {
+            out.kind = TlVal::K_OBJ; out.ctor = ctor;
+            TlVal reactions;
+            if (!decodeObject(reactions, depth + 1) || reactions.kind != TlVal::K_VEC) return false;
+            out.fields.emplace_back(435, std::move(reactions));
+            return true;
+        }
+        if (ctor == 0xeafc32bcu) { out.kind = TlVal::K_OBJ; out.ctor = ctor; return true; }
+        if (ctor == 0x0a339f0bu) {
+            out.kind = TlVal::K_OBJ; out.ctor = ctor;
+            uint32_t flags = 0;
+            if (!readU32(flags)) return false;
+            TlVal fv; fv.kind = TlVal::K_I32; fv.i64 = static_cast<int32_t>(flags);
+            out.fields.emplace_back(1, std::move(fv));
+            TlVal results;
+            if (!decodeObject(results, depth + 1) || results.kind != TlVal::K_VEC) return false;
+            out.fields.emplace_back(203, std::move(results));
+            if (flags & (1u << 1)) {
+                TlVal recent;
+                if (!decodeObject(recent, depth + 1) || recent.kind != TlVal::K_VEC) return false;
+                out.fields.emplace_back(204, std::move(recent));
+            }
+            if (flags & (1u << 4)) {
+                TlVal top;
+                if (!decodeObject(top, depth + 1) || top.kind != TlVal::K_VEC) return false;
+                out.fields.emplace_back(223, std::move(top));
+            }
+            return true;
+        }
+        if (ctor == 0xa3d1cb80u) {
+            out.kind = TlVal::K_OBJ; out.ctor = ctor;
+            uint32_t flags = 0;
+            if (!readU32(flags)) return false;
+            TlVal fv; fv.kind = TlVal::K_I32; fv.i64 = static_cast<int32_t>(flags);
+            out.fields.emplace_back(1, std::move(fv));
+            if (flags & 1u) { uint32_t order = 0; if (!readU32(order)) return false; TlVal ov; ov.kind = TlVal::K_I32; ov.i64 = static_cast<int32_t>(order); out.fields.emplace_back(1025, std::move(ov)); }
+            TlVal reaction; if (!decodeObject(reaction, depth + 1)) return false;
+            out.fields.emplace_back(313, std::move(reaction));
+            uint32_t count = 0; if (!readU32(count)) return false;
+            TlVal cv; cv.kind = TlVal::K_I32; cv.i64 = static_cast<int32_t>(count);
+            out.fields.emplace_back(159, std::move(cv));
+            return true;
+        }
+        if (ctor == 0x1b2286b8u) {
+            out.kind = TlVal::K_OBJ; out.ctor = ctor;
+            TlVal emoji; if (!readStr(emoji.str)) return false; emoji.kind = TlVal::K_STR;
+            out.fields.emplace_back(211, std::move(emoji));
+            return true;
+        }
         out.kind = TlVal::K_OBJ;
         out.ctor = ctor;
 

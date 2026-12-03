@@ -4,6 +4,7 @@
 
 #include <switch.h>
 #include <zlib.h>
+#include <algorithm>
 #include <unordered_map>
 #include <sys/stat.h>
 #include <arpa/inet.h>
@@ -1900,6 +1901,54 @@ bool MtprotoClient::fetchDialogs(std::vector<TgDialog>& outDialogs, int limit, s
         }
     }
 
+    for (auto& dialog : parsed) {
+        if (dialog.kind == PeerKind::User) continue;
+        std::vector<uint8_t> fullBody, fullResp;
+        if (dialog.kind == PeerKind::Channel) {
+            writeU32(fullBody, 0x08736a09u); // channels.getFullChannel
+            writeU32(fullBody, 0xf35aec28u); // inputChannel
+            writeU64(fullBody, static_cast<uint64_t>(dialog.id));
+            writeU64(fullBody, static_cast<uint64_t>(dialog.accessHash));
+        } else if (dialog.kind == PeerKind::Chat) {
+            writeU32(fullBody, 0xaeb00b34u); // messages.getFullChat
+            writeU64(fullBody, static_cast<uint64_t>(dialog.id));
+        } else continue;
+        std::string fullErr;
+        if (!sendEncryptedRpc(fullBody, fullResp, fullErr) || checkRpcErrorBytes(fullResp, fullErr)) continue;
+        TlDecoder fullDec(fullResp.data(), fullResp.size());
+        TlVal fullRoot;
+        if (!fullDec.decodeObject(fullRoot)) continue;
+        const TlVal* chat = fullRoot.getObj("full_chat");
+        const TlVal* available = chat ? chat->getObj("available_reactions") : nullptr;
+        if (!available) continue;
+        if (available->ctor == 0x52928bcau) {
+            // All standard reactions are allowed. Use Telegram's canonical emoticon strings
+            // (note: "❤" has no U+FE0F variation selector, otherwise the server rejects it).
+            dialog.availableReactions = {
+                "\xF0\x9F\x91\x8D", "\xF0\x9F\x91\x8E", "\xE2\x9D\xA4", "\xF0\x9F\x94\xA5",
+                "\xF0\x9F\xA5\xB0", "\xF0\x9F\x91\x8F", "\xF0\x9F\x98\x81", "\xF0\x9F\xA4\x94",
+                "\xF0\x9F\xA4\xAF", "\xF0\x9F\x98\xB1", "\xF0\x9F\xA4\xAC", "\xF0\x9F\x98\xA2",
+                "\xF0\x9F\x8E\x89", "\xF0\x9F\xA4\xA9", "\xF0\x9F\xA4\xAE", "\xF0\x9F\x92\xA9",
+                "\xF0\x9F\x98\xA1", "\xF0\x9F\xA5\xB1", "\xF0\x9F\xA4\xA1", "\xF0\x9F\xA5\xB4",
+                "\xF0\x9F\x98\x8D", "\xF0\x9F\x90\xB3", "\xF0\x9F\x8C\xAD", "\xF0\x9F\x92\xAF",
+                "\xE2\x9A\xA1", "\xF0\x9F\x8D\xBE", "\xF0\x9F\x92\x94", "\xF0\x9F\xA4\xA8",
+                "\xF0\x9F\x98\x90", "\xF0\x9F\x8C\x9A", "\xF0\x9F\xA4\x93", "\xF0\x9F\x98\x87",
+                "\xF0\x9F\x98\xA8", "\xF0\x9F\xA4\x9D", "\xE2\x9C\x8D", "\xF0\x9F\xA5\xB8",
+                "\xF0\x9F\x8D\x8C", "\xF0\x9F\x8D\x93", "\xF0\x9F\x92\x85", "\xF0\x9F\xA4\x99",
+                "\xF0\x9F\x8E\x85", "\xF0\x9F\x86\x92", "\xF0\x9F\x92\x98"
+            };
+        } else if (available->ctor == 0x661d4037u) {
+            if (const auto* reactions = available->getVec("reactions")) {
+                for (const auto& reaction : *reactions) {
+                    if (reaction.ctor == 0x1b2286b8u) {
+                        std::string emoji = reaction.getStr("emoticon");
+                        if (!emoji.empty()) dialog.availableReactions.push_back(std::move(emoji));
+                    }
+                }
+            }
+        }
+    }
+
     outDialogs = std::move(parsed);
     LOG_INFO("MTPROTO", "Fetched %zu dialogs OK!", outDialogs.size());
     return true;
@@ -1963,10 +2012,27 @@ bool MtprotoClient::fetchHistory(TgDialog& dlg, int limit, std::string& outErr) 
             tm.timeStr = formatTgTime(tm.date, showSec);
             tm.outgoing = m.flag(1);
             tm.text = extractMsgText(m);
+            if (const TlVal* reactions = m.getObj("reactions")) {
+                if (const auto* counts = reactions->getVec("results")) {
+                    for (const auto& count : *counts) {
+                        const TlVal* reaction = count.getObj("reaction");
+                        if (!reaction || reaction->ctor != 0x1b2286b8u) continue;
+                        TgReaction r;
+                        r.emoji = reaction->getStr("emoticon");
+                        r.count = static_cast<int32_t>(count.getInt("count"));
+                        r.chosen = (count.getInt("flags") & 1) != 0;
+                        if (!r.emoji.empty() && r.count > 0) tm.reactions.push_back(std::move(r));
+                    }
+                }
+            }
             if (cfg_ && cfg_->filterZalgo) {
                 tm.text = filterZalgoUtf8(tm.text);
             }
             extractMediaInfo(m, tm);
+            if (const TlVal* rep = m.getObj("reply_to")) {
+                tm.replyToMsgId = static_cast<int32_t>(rep->getInt("reply_to_msg_id"));
+                tm.replyToText = rep->getStr("quote_text");
+            }
 
             if (tm.outgoing && !dlg.isChannel) {
                 tm.sender = "You";
@@ -1987,6 +2053,21 @@ bool MtprotoClient::fetchHistory(TgDialog& dlg, int limit, std::string& outErr) 
         }
     }
 
+    std::unordered_map<int32_t, size_t> msgIdxById;
+    for (size_t i = 0; i < msgs.size(); ++i) msgIdxById[msgs[i].id] = i;
+    for (auto& tm : msgs) {
+        if (tm.replyToMsgId <= 0) continue;
+        auto it = msgIdxById.find(tm.replyToMsgId);
+        if (it != msgIdxById.end()) {
+            const TgMessage& replied = msgs[it->second];
+            tm.replyToSender = replied.sender;
+            if (tm.replyToText.empty()) tm.replyToText = replied.text;
+        } else {
+            tm.replyToSender = "Reply";
+            if (tm.replyToText.empty()) tm.replyToText = "Message #" + std::to_string(tm.replyToMsgId);
+        }
+    }
+
     dlg.messages = std::move(msgs);
     dlg.historyLoaded = true;
     if (!dlg.messages.empty()) {
@@ -1997,7 +2078,7 @@ bool MtprotoClient::fetchHistory(TgDialog& dlg, int limit, std::string& outErr) 
     return true;
 }
 
-bool MtprotoClient::sendPeerMessage(TgDialog& dlg, const std::string& text, std::string& outErr) {
+bool MtprotoClient::sendPeerMessage(TgDialog& dlg, const std::string& text, std::string& outErr, int32_t replyToMsgId) {
     if (text.empty()) return false;
     if (!isAuthorized()) { outErr = "Not authorized"; return false; }
     if (!ensureConnected(outErr)) return false;
@@ -2007,8 +2088,13 @@ bool MtprotoClient::sendPeerMessage(TgDialog& dlg, const std::string& text, std:
 
     std::vector<uint8_t> body, resp;
     writeU32(body, 0xfef48f62u); // messages.sendMessage
-    writeU32(body, 0);           // flags
+    writeU32(body, replyToMsgId > 0 ? 1u : 0u); // flags: bit 0 = reply_to
     writeInputPeer(body, dlg);
+    if (replyToMsgId > 0) {
+        writeU32(body, 0x75c1ad70u); // inputReplyToMessage
+        writeU32(body, 0); // flags
+        writeU32(body, static_cast<uint32_t>(replyToMsgId));
+    }
     writeString(body, text);
     writeU64(body, rndId);
 
@@ -2022,9 +2108,147 @@ bool MtprotoClient::sendPeerMessage(TgDialog& dlg, const std::string& text, std:
     tm.sender = "You";
     tm.text = text;
     tm.outgoing = true;
+    if (replyToMsgId > 0) {
+        tm.replyToMsgId = replyToMsgId;
+        for (const auto& replied : dlg.messages) {
+            if (replied.id == replyToMsgId) {
+                tm.replyToSender = replied.sender;
+                tm.replyToText = replied.text;
+                break;
+            }
+        }
+        if (tm.replyToSender.empty()) tm.replyToSender = "Reply";
+        if (tm.replyToText.empty()) tm.replyToText = "Message #" + std::to_string(replyToMsgId);
+    }
     dlg.messages.push_back(std::move(tm));
     dlg.lastPreview = "You: " + text;
     LOG_INFO("MTPROTO", "Sent message to %s", dlg.title.c_str());
+    return true;
+}
+
+bool MtprotoClient::sendPeerReaction(TgDialog& dlg, TgMessage& message, const std::string& emoji, std::string& outErr) {
+    if (!isAuthorized()) { outErr = "Not authorized"; return false; }
+    if (message.id <= 0) { outErr = "Message has no server ID"; return false; }
+    if (!ensureConnected(outErr)) return false;
+
+    std::vector<uint8_t> body, resp;
+    writeU32(body, 0xd30d78d4u); // messages.sendReaction
+    bool removing = emoji.empty();
+    writeU32(body, removing ? 0u : 1u); // flags: reaction vector present only when setting
+    writeInputPeer(body, dlg);
+    writeU32(body, static_cast<uint32_t>(message.id));
+    if (!removing) {
+        writeU32(body, 0x1cb5c415u); // Vector
+        writeU32(body, 1u);
+
+        writeU32(body, 0x1b2286b8u); // reactionEmoji
+        writeString(body, emoji);
+    }
+
+    if (!sendEncryptedRpc(body, resp, outErr)) return false;
+    if (checkRpcErrorBytes(resp, outErr)) {
+        if (outErr.find("REACTION_INVALID") != std::string::npos)
+            outErr = "This reaction is not allowed in this chat/channel";
+        return false;
+    }
+    if (!emoji.empty()) {
+        bool found = false;
+        for (auto& reaction : message.reactions) {
+            if (reaction.emoji == emoji) {
+                reaction.chosen = !reaction.chosen;
+                if (reaction.chosen) ++reaction.count;
+                else reaction.count = std::max(0, reaction.count - 1);
+                found = true;
+                break;
+            }
+        }
+        if (!found) message.reactions.push_back({emoji, 1, true});
+        message.reactions.erase(std::remove_if(message.reactions.begin(), message.reactions.end(),
+            [](const TgReaction& r) { return r.count <= 0; }), message.reactions.end());
+    } else {
+        for (auto& reaction : message.reactions) {
+            if (reaction.chosen) reaction.count = std::max(0, reaction.count - 1);
+            reaction.chosen = false;
+        }
+        message.reactions.erase(std::remove_if(message.reactions.begin(), message.reactions.end(),
+            [](const TgReaction& r) { return r.count <= 0; }), message.reactions.end());
+    }
+    return true;
+}
+
+bool MtprotoClient::forwardPeerMessage(TgDialog& from, const TgMessage& message, TgDialog& to, std::string& outErr) {
+    if (!isAuthorized()) { outErr = "Not authorized"; return false; }
+    if (message.id <= 0) { outErr = "Message has no server ID"; return false; }
+    if (!ensureConnected(outErr)) return false;
+
+    std::vector<uint8_t> body, resp;
+    writeU32(body, 0x33963bf9u); // messages.forwardMessages
+    writeU32(body, 0); // flags
+    writeU32(body, 0x1cb5c415u); // vector
+    writeU32(body, 1);
+    writeU32(body, static_cast<uint32_t>(message.id));
+    writeU32(body, 0x1cb5c415u); // random_id vector
+    writeU32(body, 1);
+    uint64_t randomId = 0;
+    randomBytes(reinterpret_cast<uint8_t*>(&randomId), sizeof(randomId));
+    writeU64(body, randomId);
+    writeInputPeer(body, from);
+    writeInputPeer(body, to);
+
+    if (!sendEncryptedRpc(body, resp, outErr)) return false;
+    if (checkRpcErrorBytes(resp, outErr)) return false;
+    return true;
+}
+
+bool MtprotoClient::editPeerMessage(TgDialog& dlg, TgMessage& message, const std::string& text, std::string& outErr) {
+    if (!isAuthorized()) { outErr = "Not authorized"; return false; }
+    if (!message.outgoing) { outErr = "Only your own messages can be edited"; return false; }
+    if (message.id <= 0) { outErr = "Message has no server ID"; return false; }
+    if (text.empty()) { outErr = "Message text cannot be empty"; return false; }
+    if (!ensureConnected(outErr)) return false;
+
+    std::vector<uint8_t> body, resp;
+    writeU32(body, 0xb106e66cu); // messages.editMessage
+    writeU32(body, 1u << 11); // flags: bit 11 = message present
+    writeInputPeer(body, dlg);
+    writeU32(body, static_cast<uint32_t>(message.id));
+    writeString(body, text);
+
+    if (!sendEncryptedRpc(body, resp, outErr)) return false;
+    if (checkRpcErrorBytes(resp, outErr)) return false;
+    message.text = text;
+    if (!dlg.messages.empty() && dlg.messages.back().id == message.id) dlg.lastPreview = text;
+    return true;
+}
+
+bool MtprotoClient::deletePeerMessage(TgDialog& dlg, const TgMessage& message, std::string& outErr) {
+    if (!isAuthorized()) { outErr = "Not authorized"; return false; }
+    if (message.id <= 0) { outErr = "Message has no server ID"; return false; }
+    if (!ensureConnected(outErr)) return false;
+
+    std::vector<uint8_t> body, resp;
+    if (dlg.kind == PeerKind::Channel) {
+        writeU32(body, 0x84c1fd4eu); // channels.deleteMessages
+        writeU32(body, 0x27bcbbfcu); // inputChannel
+        writeU64(body, static_cast<uint64_t>(dlg.id));
+        writeU64(body, static_cast<uint64_t>(dlg.accessHash));
+        writeU32(body, 0x1cb5c415u); // vector
+        writeU32(body, 1);
+        writeU32(body, static_cast<uint32_t>(message.id));
+    } else {
+        writeU32(body, 0xe58e95d2u); // messages.deleteMessages
+        writeU32(body, 0); // flags
+        writeU32(body, 0x1cb5c415u); // vector
+        writeU32(body, 1);
+        writeU32(body, static_cast<uint32_t>(message.id));
+    }
+
+    if (!sendEncryptedRpc(body, resp, outErr)) return false;
+    if (checkRpcErrorBytes(resp, outErr)) return false;
+    auto it = std::find_if(dlg.messages.begin(), dlg.messages.end(), [&](const TgMessage& m) { return m.id == message.id; });
+    if (it != dlg.messages.end()) dlg.messages.erase(it);
+    if (!dlg.messages.empty()) dlg.lastPreview = dlg.messages.back().text;
+    else dlg.lastPreview.clear();
     return true;
 }
 

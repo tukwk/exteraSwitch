@@ -44,6 +44,12 @@ struct TgUserProfile {
     bool loaded = false;
 };
 
+struct TgReaction {
+    std::string emoji;
+    int32_t count = 0;
+    bool chosen = false;
+};
+
 struct TgMessage {
     int32_t id = 0;
     int32_t date = 0;
@@ -65,6 +71,11 @@ struct TgMessage {
     bool hasVideo = false;
     int64_t videoSizeBytes = 0;
     double videoDuration = 0.0;
+
+    int32_t replyToMsgId = 0;
+    std::string replyToSender;
+    std::string replyToText;
+    std::vector<TgReaction> reactions;
 };
 
 struct TgDialog {
@@ -87,6 +98,7 @@ struct TgDialog {
     bool isBot = false;
     bool isVerified = false;
     bool isPinned = false;
+    std::vector<std::string> availableReactions;
     bool historyLoaded = false;
     std::vector<TgMessage> messages;
 };
@@ -124,7 +136,11 @@ public:
     bool setPrivacy(bool phoneKey, int mode, std::string& outErr);
     bool fetchDialogs(std::vector<TgDialog>& outDialogs, int limit, std::string& outErr);
     bool fetchHistory(TgDialog& dlg, int limit, std::string& outErr);
-    bool sendPeerMessage(TgDialog& dlg, const std::string& text, std::string& outErr);
+    bool sendPeerMessage(TgDialog& dlg, const std::string& text, std::string& outErr, int32_t replyToMsgId = 0);
+    bool forwardPeerMessage(TgDialog& from, const TgMessage& message, TgDialog& to, std::string& outErr);
+    bool editPeerMessage(TgDialog& dlg, TgMessage& message, const std::string& text, std::string& outErr);
+    bool deletePeerMessage(TgDialog& dlg, const TgMessage& message, std::string& outErr);
+    bool sendPeerReaction(TgDialog& dlg, TgMessage& message, const std::string& emoji, std::string& outErr);
 
     // Media / Avatar downloaders & streaming chunk reader
     bool downloadDialogAvatar(TgDialog& dlg);

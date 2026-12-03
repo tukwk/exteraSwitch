@@ -27,6 +27,70 @@ void drawKbdText(SDL_Renderer* r, TTF_Font* font, const std::string& text, int x
 }
 } // namespace
 
+bool showReactionPicker(SDL_Renderer* r, TTF_Font* fontTitle, TTF_Font* fontRegular, TTF_Font* fontSmall,
+                        const ThemePalette& pal, PadState* pad, const std::vector<std::string>& emojis,
+                        int& selected, bool selectedChosen) {
+    const int count = static_cast<int>(emojis.size());
+    if (count == 0) return false;
+    static const char* labels[] = {"Like", "Love", "Laugh", "Wow", "Sad", "Fire", "Clap", "Party"};
+    static constexpr int pageSize = 8;
+    static constexpr int x0 = 240, y0 = 210, cellW = 100, cellH = 88;
+    selected = std::clamp(selected, 0, count - 1);
+    while (appletMainLoop()) {
+        int pageStart = (selected / pageSize) * pageSize;
+        int visibleCount = std::min(pageSize, count - pageStart);
+        padUpdate(pad);
+        u64 down = padGetButtonsDown(pad);
+        if (down & HidNpadButton_B) return false;
+        if (down & HidNpadButton_Left) selected = (selected + count - 1) % count;
+        if (down & HidNpadButton_Right) selected = (selected + 1) % count;
+        if (down & HidNpadButton_Up) selected = (selected + count - 4) % count;
+        if (down & HidNpadButton_Down) selected = (selected + 4) % count;
+        if (down & HidNpadButton_A) return true;
+
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT) return false;
+            if (ev.type == SDL_FINGERDOWN) {
+                int tx = static_cast<int>(ev.tfinger.x * 1280);
+                int ty = static_cast<int>(ev.tfinger.y * 720);
+                if (ty >= y0 && ty < y0 + 2 * cellH && tx >= x0 && tx < x0 + 4 * cellW) {
+                    int tapped = ((ty - y0) / cellH) * 4 + (tx - x0) / cellW;
+                    if (tapped < visibleCount) { selected = pageStart + tapped; return true; }
+                }
+                if (ty >= y0 + 2 * cellH + 10 && ty < y0 + 2 * cellH + 74 && tx >= 400 && tx < 880) return true;
+            }
+        }
+
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(r, 0, 0, 0, 170);
+        SDL_Rect dim{0, 0, 1280, 720};
+        SDL_RenderFillRect(r, &dim);
+        drawStyledBox(r, 220, 150, 840, 390, 1, pal.bgSidebar);
+        drawStyledBox(r, 220, 150, 840, 54, 2, pal.bgHeader);
+        drawKbdText(r, fontTitle, "Choose reaction", 246, 165, pal.accent);
+        drawKbdText(r, fontRegular, std::to_string(pageStart / pageSize + 1) + "/" + std::to_string((count + pageSize - 1) / pageSize), 620, 165, pal.textPrimary);
+        for (int i = 0; i < pageSize; ++i) {
+            int x = x0 + (i % 4) * cellW, y = y0 + (i / 4) * cellH;
+            bool visible = i < visibleCount;
+            int index = pageStart + i;
+            bool chosen = visible && selectedChosen && index == selected;
+            drawStyledBox(r, x, y, 84, 72, 1, visible && index == selected ? pal.accent : (chosen ? pal.bgItemSelected : pal.bgBubbleIn));
+            if (visible) {
+                drawKbdText(r, fontTitle, std::to_string(index + 1), x + 36, y + 10, index == selected ? pal.badgeText : pal.textPrimary);
+                std::string label = i < 8 ? labels[i] : "Reaction";
+            label += " " + std::to_string(emojis[index].size()) + "b";
+            drawKbdText(r, fontSmall, label, x + 8, y + 42, index == selected ? pal.badgeText : pal.textSecondary);
+            }
+        }
+        drawStyledBox(r, 400, y0 + 2 * cellH + 10, 480, 58, 1, selectedChosen ? pal.accent : pal.bgHeader);
+        drawKbdText(r, fontRegular, selectedChosen ? "Remove selected reaction" : "Set selected reaction", 426, y0 + 2 * cellH + 28, selectedChosen ? pal.badgeText : pal.textPrimary);
+        drawKbdText(r, fontSmall, "[Left/Right/Up/Down] Select  [A] Apply  [B] Cancel", 336, 490, pal.textSecondary);
+        SDL_RenderPresent(r);
+    }
+    return false;
+}
+
 bool showSystemKeyboard(const char* guideText, const char* initialText, std::string& outText, int maxLen) {
     SwkbdConfig kbd;
     Result rc = swkbdCreate(&kbd, 0);

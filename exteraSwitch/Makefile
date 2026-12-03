@@ -17,7 +17,7 @@ INCLUDES	:=	source
 
 APP_TITLE	:=	exteraSwitch
 APP_AUTHOR	:=	exteraSwitch (exteraGram Switch Fork)
-APP_VERSION	:=	0.0.1-pre-alpha
+APP_VERSION	:=	0.0.2
 
 ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 
