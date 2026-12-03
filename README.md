@@ -36,7 +36,6 @@
 
 ### ⚠️ Known issues in 0.0.2
 
-- **Replies: sending a reply does NOT work yet.** The reply target is selected in the UI and the quoted header is drawn, but the reply is not delivered as a reply by Telegram. Treat this feature as non-working.
 - **Reactions: sending may not work in all chats.** Some peers still return `REACTION_INVALID`, and the local counter may not refresh until the chat is reloaded.
 - Reaction counters/lists are updated locally after sending; there is no real-time reaction update from the server yet.
 
